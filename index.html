@@ -217,4 +217,173 @@ function resetToEditor() {
 
 function createBody(x, y, type) {
     let opt = { isStatic: true, label: type };
-    if (type === 'star') return Bodies.polygon(x, y, 5,
+    if (type === 'star') return Bodies.polygon(x, y, 5, 18, { ...opt, isSensor: true, render: { fillStyle: '#f1c40f' } });
+    if (type === 'spike') return Bodies.polygon(x, y, 3, 22, { ...opt, render: { fillStyle: '#e74c3c' } });
+    if (type === 'trampoline') return Bodies.rectangle(x, y, 80, 15, { ...opt, render: { fillStyle: '#2ecc71' } });
+    if (type === 'obstacle') return Bodies.rectangle(x, y, 60, 60, { ...opt, render: { fillStyle: '#444' } });
+}
+
+// --- INPUT HANDLER (TOUCH & MOUSE) ---
+function handleStart(e) {
+    if (e.target.closest('.controls')) return;
+    const pos = getPointerPos(e);
+    
+    if (mode === 'edit') {
+        levelObjects.push({ x: pos.x, y: pos.y, type: currentItem });
+        resetToEditor();
+    } else if (mode === 'play') {
+        lineCount++;
+        updateHUD();
+        if (lineCount > MAX_LINES) {
+            alert("Limit erreicht! Maximal 2 Linien erlaubt.");
+            toggleMode();
+            return;
+        }
+        isDrawing = true;
+        lastPoint = pos;
+    }
+}
+
+function handleMove(e) {
+    if (!isDrawing || mode !== 'play') return;
+    const pos = getPointerPos(e);
+    const dist = Vector.magnitude(Vector.sub(pos, lastPoint));
+    
+    if (dist > 12) {
+        const mid = Vector.div(Vector.add(pos, lastPoint), 2);
+        const angle = Math.atan2(pos.y - lastPoint.y, pos.x - lastPoint.x);
+        World.add(engine.world, Bodies.rectangle(mid.x, mid.y, dist, 8, { 
+            isStatic: true, angle: angle, render: { fillStyle: '#3498db' } 
+        }));
+        lastPoint = pos;
+    }
+}
+
+window.addEventListener('mousedown', handleStart);
+window.addEventListener('touchstart', handleStart, { passive: false });
+window.addEventListener('mousemove', handleMove);
+window.addEventListener('touchmove', handleMove, { passive: false });
+window.addEventListener('mouseup', () => isDrawing = false);
+window.addEventListener('touchend', () => isDrawing = false);
+
+// --- KOLLISIONEN ---
+Events.on(engine, 'collisionStart', (event) => {
+    event.pairs.forEach(pair => {
+        const labels = [pair.bodyA.label, pair.bodyB.label];
+        if (labels.includes('ball')) {
+            const b = pair.bodyA.label === 'ball' ? pair.bodyA : pair.bodyB;
+            const o = pair.bodyA.label === 'ball' ? pair.bodyB : pair.bodyA;
+            
+            // Trampolin "Kick"
+            if (o.label === 'trampoline') Body.setVelocity(b, { x: b.velocity.x, y: -17 });
+            
+            // Stachel / Game Over
+            if (o.label === 'spike') { stopTimer(); alert("AUTSCH! Verloren."); toggleMode(); }
+            
+            // Sterne sammeln
+            if (o.label === 'star') { 
+                World.remove(engine.world, o); 
+                starsCollected++; 
+                updateHUD();
+                if (starsCollected >= 3) {
+                    clearInterval(timerInterval);
+                    checkHighscore();
+                    setTimeout(() => { alert("GEWONNEN! Zeit: " + formatTime(elapsedTime)); toggleMode(); }, 50);
+                }
+            }
+        }
+    });
+});
+
+// --- SPEICHER-SYSTEM ---
+function saveLevel() {
+    const n = document.getElementById('levelName').value; 
+    if(!n) return alert("Gib dem Level einen Namen!");
+    const s = JSON.parse(localStorage.getItem('pPainter_v3') || '{}');
+    const oldBest = s[n] ? s[n].bestTime : null;
+    s[n] = { objects: levelObjects, bestTime: oldBest };
+    localStorage.setItem('pPainter_v3', JSON.stringify(s));
+    currentLevelName = n;
+    updateLevelList();
+    alert("Gespeichert!");
+}
+
+function deleteLevel() {
+    const name = document.getElementById('levelSelect').value;
+    if (!name) return alert("Wähle ein Level zum Löschen aus.");
+    if (confirm(`Level "${name}" wirklich löschen?`)) {
+        const s = JSON.parse(localStorage.getItem('pPainter_v3') || '{}');
+        delete s[name];
+        localStorage.setItem('pPainter_v3', JSON.stringify(s));
+        currentLevelName = "";
+        updateLevelList();
+        clearLevel();
+    }
+}
+
+function loadSelectedLevel() {
+    const n = document.getElementById('levelSelect').value; 
+    if(!n) return;
+    const s = JSON.parse(localStorage.getItem('pPainter_v3'))[n];
+    levelObjects = s.objects; currentLevelName = n;
+    document.getElementById('bestTimeDisplay').innerText = s.bestTime ? "Rekord: " + formatTime(s.bestTime) : "Rekord: --:--";
+    resetToEditor();
+}
+
+function updateLevelList() {
+    const sel = document.getElementById('levelSelect'), s = JSON.parse(localStorage.getItem('pPainter_v3') || '{}');
+    sel.innerHTML = '<option value="">Level laden...</option>';
+    for (let n in s) { const o = document.createElement('option'); o.value = n; o.innerText = n; sel.appendChild(o); }
+}
+
+function checkHighscore() {
+    if (!currentLevelName) return;
+    const s = JSON.parse(localStorage.getItem('pPainter_v3') || '{}');
+    if (!s[currentLevelName].bestTime || elapsedTime < s[currentLevelName].bestTime) {
+        s[currentLevelName].bestTime = elapsedTime;
+        localStorage.setItem('pPainter_v3', JSON.stringify(s));
+        document.getElementById('bestTimeDisplay').innerText = "Rekord: " + formatTime(elapsedTime);
+        alert("NEUER REKORD!");
+    }
+}
+
+// --- GENERATOR & UI TOOLS ---
+function generateSmartLevel() {
+    levelObjects = [];
+    // Sterne zuerst
+    for(let i=0; i<3; i++) {
+        levelObjects.push({ x: 150 + Math.random()*(innerWidth-300), y: 100 + Math.random()*(innerHeight-300), type: 'star' });
+    }
+    // Dann Hindernisse (Abstand zu Sternen prüfen)
+    let at = 0;
+    while(levelObjects.length < 10 && at++ < 100) {
+        let tx = 100 + Math.random()*(innerWidth-200), ty = 150 + Math.random()*(innerHeight-300);
+        if(!levelObjects.some(o => Math.hypot(o.x - tx, o.y - ty) < 90)) {
+            levelObjects.push({ x: tx, y: ty, type: ['obstacle', 'spike', 'trampoline'][Math.floor(Math.random()*3)] });
+        }
+    }
+    currentLevelName = ""; resetToEditor();
+    document.getElementById('bestTimeDisplay').innerText = "Rekord: --:--";
+}
+
+function setItem(t) { 
+    currentItem = t; 
+    document.querySelectorAll('#editorUI button').forEach(b => b.classList.remove('active'));
+    document.getElementById('btn-'+t).classList.add('active'); 
+}
+
+function clearLevel() { levelObjects = []; currentLevelName = ""; resetToEditor(); }
+
+// Countdown-Anzeige
+Events.on(render, 'afterRender', () => {
+    if (mode === 'play' && countdownValue > 0) {
+        const ctx = render.context; ctx.font = "bold 100px sans-serif"; ctx.fillStyle = "white"; ctx.textAlign = "center";
+        ctx.fillText(countdownValue, innerWidth/2, innerHeight/2);
+    }
+});
+
+window.onload = updateLevelList;
+window.onresize = () => { render.canvas.width = innerWidth; render.canvas.height = innerHeight; };
+</script>
+</body>
+</html>
